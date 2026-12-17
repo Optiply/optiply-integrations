@@ -11,7 +11,7 @@ import requests
 from hotglue_etl_exceptions import InvalidCredentialsError
 from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from hotglue_singer_sdk.streams import RESTStream
-
+import random
 
 class ItsPerfectStream(RESTStream):
     """Base stream for the read-only ItsPerfect v3 API."""
@@ -50,12 +50,16 @@ class ItsPerfectStream(RESTStream):
                 requests.exceptions.Timeout,
             ),
             max_tries=5,
-            factor=1,
-            jitter=backoff.full_jitter,
+            factor=4,
+            max_value=60,
+            jitter=lambda delay: random.uniform(
+                delay, min(delay + 1.0, 60.0)
+            ),
         )(func)
 
     def _request(self, prepared_request, context):
         """Refresh one expired resource token, then let a second 401 fail."""
+        self._wait_for_request_slot()
         try:
             return super()._request(prepared_request, context)
         except InvalidCredentialsError:
@@ -64,6 +68,7 @@ class ItsPerfectStream(RESTStream):
             prepared_request.headers["Authorization"] = (
                 f"Bearer {self._authenticate()}"
             )
+            self._wait_for_request_slot()
             return super()._request(prepared_request, context)
 
     def _access_token(self) -> str:
@@ -81,14 +86,18 @@ class ItsPerfectStream(RESTStream):
             requests.exceptions.Timeout,
         ),
         max_tries=5,
-        factor=1,
-        jitter=backoff.full_jitter,
+        factor=4,
+        max_value=60,
+        jitter=lambda delay: random.uniform(
+            delay, min(delay + 1.0, 60.0)
+        ),
     )
     def _authenticate(self) -> str:
         missing = [key for key in ("api_url", "username", "password") if not self.config.get(key)]
         if missing:
             raise FatalAPIError(f"Missing required ItsPerfect config: {', '.join(missing)}")
 
+        self._wait_for_request_slot()
         response = requests.post(
             f"{str(self.config['api_url']).rstrip('/')}/api/v3/authentication",
             json={
@@ -264,3 +273,15 @@ class ItsPerfectStream(RESTStream):
             return max(1, min(int(self.config.get("page_size", 250)), 250))
         except (TypeError, ValueError):
             return 250
+
+    def _wait_for_request_slot(self) -> None:
+        # All streams share the same ItsPerfect request budget.
+        next_request_at = getattr(self._tap, "_itsperfect_next_request_at", 0.0)
+        delay = next_request_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        setattr(
+            self._tap,
+            "_itsperfect_next_request_at",
+            time.monotonic() + 4.1,
+        )
