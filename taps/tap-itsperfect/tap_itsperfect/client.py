@@ -142,6 +142,21 @@ class ItsPerfectStream(RESTStream):
         return str(token)
 
     def validate_response(self, response: requests.Response) -> None:
+        if response.status_code == 200:
+            try:
+                remaining = int(
+                    response.headers.get("X-Remaining-Requests", "")
+                )
+            except (TypeError, ValueError):
+                remaining = 0
+
+            if remaining > 5:
+                setattr(
+                    self._tap,
+                    "_itsperfect_next_request_at",
+                    time.monotonic(),
+                )
+        
         if response.status_code == 401:
             raise InvalidCredentialsError("ItsPerfect request failed authentication (401).")
         if response.status_code == 403:
