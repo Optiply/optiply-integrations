@@ -102,7 +102,7 @@ class ProductsStream(ItsPerfectStream):
             "hanging": NULLABLE_CODE,
             "tariff_number": NULLABLE_STRING,
             "hts_number": NULLABLE_STRING,
-            "production_period": NULLABLE_STRING,
+            "production_period": NULLABLE_CODE,
             "vendor_item_number": NULLABLE_STRING,
             "min_order_quantity_purchase": NULLABLE_DECIMAL,
             "min_order_quantity_sales": NULLABLE_DECIMAL,
@@ -165,6 +165,21 @@ class StoresStream(ItsPerfectStream):
             "store": NULLABLE_STRING,
             "active": NULLABLE_CODE,
             "warehouse": REFERENCE,
+            **dict.fromkeys((
+                "sequence", "type", "outlet", "priority", "break_open_prepacks",
+                "blocked_purchase", "blocked_delivery", "blocked_replenish",
+                "blocked_redistribute_deliver", "blocked_redistribute_received",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "address2", "branche_number", "city", "email", "housenumber",
+                "housenumber_extension", "iln", "language_cash_receipt", "phone",
+                "postal_code", "remarks", "street",
+            ), NULLABLE_STRING),
+            **dict.fromkeys((
+                "cost_center", "country", "dispatch_partner", "distribution_key",
+                "price_group", "sticker_sheet", "store_group", "store_posting_group",
+                "store_posting_group_vat", "store_promotion_group", "subsidiary",
+            ), REFERENCE),
         }
     )
 
@@ -178,6 +193,20 @@ class WarehousesStream(ItsPerfectStream):
             "id": ID,
             "warehouse": NULLABLE_STRING,
             "active": NULLABLE_CODE,
+            **dict.fromkeys((
+                "exclude_in_requisition", "exclude_in_retail_stock", "one_stock",
+                "retail_dropshipment", "retail_transit_order", "sequence",
+                "stock_limitations", "virtual_priority", "wms",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "address2", "city", "county", "email", "housenumber",
+                "housenumber_extension", "phone", "postal_code", "street",
+            ), NULLABLE_STRING),
+            **dict.fromkeys((
+                "check_rack", "cost_center", "country", "processing_rack",
+                "receipt_rack", "return_rack", "shipping_rack", "shortage_rack",
+                "subsidiary", "virtual_warehouse",
+            ), REFERENCE),
         }
     )
 
@@ -193,8 +222,32 @@ class VendorsStream(ItsPerfectStream):
             "active": NULLABLE_CODE,
             "currency": REFERENCE,
             "language": NULLABLE_STRING,
+            "vendor_id": NULLABLE_ID,
+            **dict.fromkeys((
+                "edi_desadv", "edi_invrpt", "edi_orders", "edi_pricat", "edi_slsrpt",
+                "production_period", "production_type", "shipment_period", "type",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "address2", "chamber_of_commerce_number", "city",
+                "confirmation_contact_person", "confirmation_email", "county",
+                "creditor_number", "dispatch_method", "email", "housenumber",
+                "housenumber_extension", "iln_incoming", "iln_outgoing",
+                "item_number_generation_code", "mid_number", "open_supply_number",
+                "payment_terms", "phone", "postal_code", "remarks", "street",
+                "vat_number", "website",
+            ), NULLABLE_STRING),
+            **dict.fromkeys((
+                "cost_center", "cost_charge_template", "country", "delivery_condition",
+                "edi_partner", "payment_method", "posting_group", "vat_posting_group",
+            ), REFERENCE),
         }
     )
+
+    def post_process(self, row: dict, context=None):
+        # The API calls this vendor_id; existing stream consumers use id.
+        if "vendor_id" in row:
+            row["id"] = row["vendor_id"]
+        return super().post_process(row, context)
 
 
 class SalesOrdersStream(ItsPerfectStream):
@@ -219,6 +272,38 @@ class SalesOrdersStream(ItsPerfectStream):
             "date_cancelled": NULLABLE_STRING,
             "date_shipped": NULLABLE_STRING,
             "last_update_timestamp": STRING,
+            **dict.fromkeys((
+                "agent", "agent_user_account", "api", "brand", "canceled_by",
+                "cash_register", "cash_register_opened", "contact_person", "country",
+                "currency", "customer_discount_group", "customer_relation", "delivery_address",
+                "delivery_condition", "dispatch_partner", "distributors_price_group", "erp_user",
+                "exchange_return_id", "invoice_address", "invoice_country", "invoice_to",
+                "local_currency", "marketplace", "marketplace_channel", "posting_group",
+                "price_group", "season", "statistics_group", "store_employee", "store_sales_order",
+                "subsidiary", "vat_posting_group", "webshop", "webshop_view", "workflow",
+            ), REFERENCE),
+            **dict.fromkeys((
+                "avoid_automatic_pick", "b2b_b2c_order", "confirmation", "consignment",
+                "crossdocking", "deadline_for_payment", "down_payment", "dropshipment",
+                "invoice_via_post", "invoicing", "option_order", "pick_up", "reverse_charges",
+                "webshop_connector_status",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "agent_commission", "amount_fcy", "amount_lcy", "amount_rcy", "direct_costs_rcy",
+                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
+                "exchange_rate", "giftcard_fcy", "giftcard_lcy", "giftcard_rcy",
+                "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
+                "postage_costs_vat_percentage", "reporting_exhange_rate",
+                "shipping_costs_fcy", "shipping_costs_lcy", "shipping_costs_rcy",
+                "shipping_costs_vat_percentage", "vat_amount_fcy", "vat_amount_lcy", "vat_amount_rcy",
+            ), NULLABLE_DECIMAL),
+            **dict.fromkeys((
+                "creation_date", "delivery_time", "expected_delivery_date", "internal_remarks",
+                "language", "marketplace_customer_number", "marketplace_order_id",
+                "marketplace_order_number", "option_order_until_date", "payment_terms",
+                "promised_delivery_date", "remarks", "webshop_ordernumber",
+                "webshop_connector_date", "webshop_connector_error_message", "webshop_connector_reference",
+            ), NULLABLE_STRING),
         },
         required=["id", "last_update_timestamp"],
     )
@@ -258,6 +343,14 @@ class SalesOrderLinesStream(ItsPerfectStream):
             "price_rcy": NULLABLE_STRING,
             "discount_percentage": NULLABLE_STRING,
             "delivery_date": NULLABLE_STRING,
+            "delivery_block": REFERENCE,
+            **dict.fromkeys((
+                "action_price", "direct_costs_rcy", "outlet_price", "price_fcy",
+                "price_lcy", "sales_list_price", "vat_amount_fcy", "vat_amount_lcy",
+                "vat_amount_rcy", "vat_percentage",
+            ), NULLABLE_DECIMAL),
+            "remarks": NULLABLE_STRING,
+            "webshop_line_id": NULLABLE_STRING,
         }
     )
 
@@ -276,38 +369,6 @@ class SalesOrdersWithLinesStream(SalesOrdersStream):
     schema = object_schema(
         {
             **SalesOrdersStream.schema["properties"],
-            **dict.fromkeys((
-                "agent", "agent_user_account", "api", "brand", "canceled_by",
-                "cash_register", "cash_register_opened", "contact_person", "country",
-                "currency", "customer_discount_group", "customer_relation", "delivery_address",
-                "delivery_condition", "dispatch_partner", "distributors_price_group", "erp_user",
-                "exchange_return_id", "invoice_address", "invoice_country", "invoice_to",
-                "local_currency", "marketplace", "marketplace_channel", "posting_group",
-                "price_group", "season", "statistics_group", "store_employee", "store_sales_order",
-                "subsidiary", "vat_posting_group", "webshop", "webshop_view", "workflow",
-            ), REFERENCE),
-            **dict.fromkeys((
-                "avoid_automatic_pick", "b2b_b2c_order", "confirmation", "consignment",
-                "crossdocking", "deadline_for_payment", "down_payment", "dropshipment",
-                "invoice_via_post", "invoicing", "option_order", "pick_up", "reverse_charges",
-                "webshop_connector_status",
-            ), NULLABLE_CODE),
-            **dict.fromkeys((
-                "agent_commission", "amount_fcy", "amount_lcy", "amount_rcy", "direct_costs_rcy",
-                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
-                "exchange_rate", "giftcard_fcy", "giftcard_lcy", "giftcard_rcy",
-                "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
-                "postage_costs_vat_percentage", "reporting_exhange_rate",
-                "shipping_costs_fcy", "shipping_costs_lcy", "shipping_costs_rcy",
-                "shipping_costs_vat_percentage", "vat_amount_fcy", "vat_amount_lcy", "vat_amount_rcy",
-            ), NULLABLE_DECIMAL),
-            **dict.fromkeys((
-                "creation_date", "delivery_time", "expected_delivery_date", "internal_remarks",
-                "language", "marketplace_customer_number", "marketplace_order_id",
-                "marketplace_order_number", "option_order_until_date", "payment_terms",
-                "promised_delivery_date", "remarks", "webshop_ordernumber",
-                "webshop_connector_date", "webshop_connector_error_message", "webshop_connector_reference",
-            ), NULLABLE_STRING),
             "lines": {
                 "type": "array",
                 "items": object_schema(
@@ -359,6 +420,32 @@ class PurchaseOrdersStream(ItsPerfectStream):
             "expected_receipt_date": NULLABLE_STRING,
             "reference": NULLABLE_STRING,
             "last_update_timestamp": STRING,
+            **dict.fromkeys((
+                "billing_address", "blanket_order_contract", "canceled_by", "currency", "customer",
+                "delivery_address", "delivery_condition", "erp_user", "local_currency", "logistic_vas",
+                "payment_method", "posting_group", "season", "statistics_group", "subsidiary",
+                "vat_posting_group",
+            ), REFERENCE),
+            **dict.fromkeys((
+                "additional_receipt", "blanket_order", "confirmed_by_vendor", "crossdocking",
+                "deadline_for_payment", "dispatch_method", "dropshipment", "reverse_charges",
+                "sent_to_vendor",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "amount_fcy", "amount_lcy", "amount_rcy", "charge_percentage",
+                "cost_charges_fcy", "cost_charges_lcy", "cost_charges_rcy",
+                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
+                "exchange_rate", "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
+                "quantity", "reporting_exhange_rate", "shipping_costs_fcy", "shipping_costs_lcy",
+                "shipping_costs_rcy", "vat_amount_rcy", "vat_value_fcy", "vat_value_lcy",
+            ), NULLABLE_DECIMAL),
+            **dict.fromkeys((
+                "confirmed_date", "confirmed_name", "container", "creation_date", "date_cancelled",
+                "date_ex_factory", "date_finish", "date_in_production", "dispatch_number",
+                "eta_revised", "etd", "etd_revised", "ex_factory_revised", "exchange_rate_date",
+                "finish_revised", "in_production_revised", "internal_remarks", "payment_terms",
+                "remarks", "shipping_name",
+            ), NULLABLE_STRING),
         },
         required=["id", "last_update_timestamp"],
     )
@@ -386,6 +473,11 @@ class PurchaseOrderLinesStream(ItsPerfectStream):
             "quantity_to_receive": NULLABLE_STRING,
             "quantity_received": NULLABLE_STRING,
             "price_rcy": NULLABLE_STRING,
+            **dict.fromkeys((
+                "materials_price", "price_lcy", "price_fcy", "vat_percentage",
+                "vat_amount_rcy", "vat_amount_lcy", "vat_amount_fcy", "discount_percentage",
+            ), NULLABLE_DECIMAL),
+            **dict.fromkeys(("etd", "eta", "remarks"), NULLABLE_STRING),
         }
     )
 
@@ -402,32 +494,6 @@ class PurchaseOrdersWithLinesStream(PurchaseOrdersStream):
     schema = object_schema(
         {
             **PurchaseOrdersStream.schema["properties"],
-            **dict.fromkeys((
-                "billing_address", "blanket_order_contract", "canceled_by", "currency", "customer",
-                "delivery_address", "delivery_condition", "erp_user", "local_currency", "logistic_vas",
-                "payment_method", "posting_group", "season", "statistics_group", "subsidiary",
-                "vat_posting_group",
-            ), REFERENCE),
-            **dict.fromkeys((
-                "additional_receipt", "blanket_order", "confirmed_by_vendor", "crossdocking",
-                "deadline_for_payment", "dispatch_method", "dropshipment", "reverse_charges",
-                "sent_to_vendor",
-            ), NULLABLE_CODE),
-            **dict.fromkeys((
-                "amount_fcy", "amount_lcy", "amount_rcy", "charge_percentage",
-                "cost_charges_fcy", "cost_charges_lcy", "cost_charges_rcy",
-                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
-                "exchange_rate", "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
-                "quantity", "reporting_exhange_rate", "shipping_costs_fcy", "shipping_costs_lcy",
-                "shipping_costs_rcy", "vat_amount_rcy", "vat_value_fcy", "vat_value_lcy",
-            ), NULLABLE_DECIMAL),
-            **dict.fromkeys((
-                "confirmed_date", "confirmed_name", "container", "creation_date", "date_cancelled",
-                "date_ex_factory", "date_finish", "date_in_production", "dispatch_number",
-                "eta_revised", "etd", "etd_revised", "ex_factory_revised", "exchange_rate_date",
-                "finish_revised", "in_production_revised", "internal_remarks", "payment_terms",
-                "remarks", "shipping_name",
-            ), NULLABLE_STRING),
             "lines": {
                 "type": "array",
                 "items": object_schema(
@@ -476,6 +542,19 @@ class PutsStream(ItsPerfectStream):
             "quantity": NULLABLE_NUMBER,
             "reference": NULLABLE_STRING,
             "last_update_timestamp": STRING,
+            **dict.fromkeys((
+                "country", "delivery_condition", "erp_user", "logistic_vas",
+                "receipt_proposal", "subsidiary",
+            ), REFERENCE),
+            "shipper_address": {"type": nullable("object"), "additionalProperties": True},
+            **dict.fromkeys((
+                "authorized", "box_management", "dropshipment",
+                "logistic_connector_status", "on_hold", "printed",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "internal_remarks", "logistic_connector_reference", "logistic_connector_sync_date",
+                "receive_from", "remarks",
+            ), NULLABLE_STRING),
         },
         required=["id", "last_update_timestamp"],
     )
@@ -505,6 +584,11 @@ class PutLinesStream(ItsPerfectStream):
             "barcode": NULLABLE_STRING,
             "quantity": NULLABLE_NUMBER,
             "quantity_received": NULLABLE_STRING,
+            "order_type": NULLABLE_STRING,
+            "sales_order_id": NULLABLE_CODE,
+            "box": REFERENCE,
+            "backorder": NULLABLE_CODE,
+            "quantity_scanned": NULLABLE_DECIMAL,
         }
     )
 
@@ -523,19 +607,6 @@ class PutsWithLinesStream(PutsStream):
     schema = object_schema(
         {
             **PutsStream.schema["properties"],
-            **dict.fromkeys((
-                "country", "delivery_condition", "erp_user", "logistic_vas",
-                "receipt_proposal", "subsidiary",
-            ), REFERENCE),
-            "shipper_address": {"type": nullable("object"), "additionalProperties": True},
-            **dict.fromkeys((
-                "authorized", "box_management", "dropshipment",
-                "logistic_connector_status", "on_hold", "printed",
-            ), NULLABLE_CODE),
-            **dict.fromkeys((
-                "internal_remarks", "logistic_connector_reference", "logistic_connector_sync_date",
-                "receive_from", "remarks",
-            ), NULLABLE_STRING),
             "lines": {
                 "type": "array",
                 "items": object_schema(
@@ -575,6 +646,8 @@ class QualitiesStream(ItsPerfectStream):
             "id": ID,
             "quality": NULLABLE_STRING,
             "active": NULLABLE_CODE,
+            "sequence": NULLABLE_CODE,
+            "item_number_generation_code": NULLABLE_STRING,
         }
     )
 
@@ -595,6 +668,31 @@ class QualityCompositionsStream(ItsPerfectStream):
             "sequence": NULLABLE_CODE,
         }
     )
+
+    def parse_response(self, response):
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise FatalAPIError(
+                    f"ItsPerfect returned malformed JSON for {self.path}."
+                ) from exc
+            if isinstance(payload, dict) and "id" in payload:
+                yield payload
+                return
+        yield from super().parse_response(response)
+
+    def get_next_page_token(self, response, previous_token):
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise FatalAPIError(
+                    f"ItsPerfect returned malformed JSON for {self.path}."
+                ) from exc
+            if isinstance(payload, dict) and "id" in payload:
+                return None
+        return super().get_next_page_token(response, previous_token)
 
     def post_process(self, row: dict, context=None):
         assert context is not None

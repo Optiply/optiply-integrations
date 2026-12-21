@@ -21,15 +21,19 @@ Read-only Singer tap for the ItsPerfect v3 API, built with `hotglue_singer_sdk`.
 | `put_lines` | `/api/v3/puts/{id}/lines` | `put_id,id` | Incremental parent-scoped | Receipt items |
 | `puts_with_lines` | `/api/v3/puts?includes=lines` | `id` | `last_update_timestamp` | Goods receipts with embedded lines; opt-in |
 | `qualities` | `/api/v3/qualities` | `id` | Full table | Product quality reference |
-| `quality_compositions` | `/api/v3/qualities/{id}/composition` | `quality_id,id` | Parent-scoped | Material compositions |
+| `quality_compositions` | `/api/v3/qualities/{id}/composition` | `quality_id,id` | Parent-scoped | Quality composition records |
 
 ItsPerfect documents page-number pagination through `X-Pagination-*` headers. The tap stops at the documented page count and fails on missing or non-progressing pagination. Authentication tokens are cached until shortly before expiry. Permanent 4xx responses are fatal; only network failures, 429, and documented transient 5xx responses are retried, with at most five attempts, exponential backoff with jitter capped at 60 seconds, and `Retry-After` bounded to 60 seconds.
 
-The embedded sales, purchase and puts streams declare their full provider header fields explicitly: Singer selects top-level fields from schema properties even when `additionalProperties` is true. Nested line fields and nested reference details are preserved, including fields not consumed by the ETL.
+The legacy and embedded sales, purchase and puts streams share their full provider header fields: Singer selects top-level fields from schema properties even when `additionalProperties` is true. Reference streams and legacy lines also declare the unused fields observed in live responses. Nested line fields and nested reference details are preserved, including fields not consumed by the ETL.
 
 The `products` schema also declares every documented items response attribute, including the seven optional include arrays. Nested reference and include contents are preserved even when the ETL does not map them. Requests still use `includes=colors,barcodes`; declaring the other include arrays does not fetch them. Regenerate existing catalogs to select the expanded fields. A full synthetic product response is checked against the actual Singer `RECORD`, including all unused fields and nested values.
 
 Product `gross_weight`, `nett_weight`, `length`, `width` and `height` accept numbers, numeric strings and nulls: the API can return decimal strings such as `"0.00"`. Extraction preserves their original values. The full product emission test also validates the record against its emitted Singer schema, as the CSV target does.
+
+Product `production_period` accepts integers, strings and nulls: live responses can return `0` rather than the documented string. Its source value is preserved and covered by the same emitted-schema regression.
+
+The vendors endpoint returns `vendor_id`; extraction preserves it and supplies the same value as `id` for existing ETL consumers. The quality composition endpoint can return a single object despite its documented array response. The tap emits that object once with its `quality_id` parent, still accepts paginated arrays, and rejects malformed JSON and error objects.
 
 All streams and authentication share one [leaky-bucket request budget](https://itsperfect.stoplight.io/docs/itsperfect/xxwvu1j3kqriq-rate-limits). The tap reads `X-Bucket-Size`, `X-Marbles-In-Bucket`, and `X-Remaining-Requests`, consumes available capacity without a fixed pause, and restores one request slot every four seconds. Missing or malformed budget headers fall back to one request every four seconds. A 429 empties the local budget before retrying.
 

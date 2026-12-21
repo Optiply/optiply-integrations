@@ -680,13 +680,19 @@ def test_legacy_order_lines_can_be_selected_without_the_embedded_stream(
     assert not tap.streams[f"{parent_name}_with_lines"].selected
 
 
-@pytest.mark.parametrize("measurement_value", [0, 0.25, "0.00", "0.25", None])
-def test_product_sync_retains_complete_documented_response(clock, capsys, measurement_value):
+@pytest.mark.parametrize(
+    ("measurement_value", "production_period"),
+    [(0, 0), (0.25, 14), ("0.00", "0"), ("0.25", "14"), (None, None)],
+)
+def test_product_sync_retains_complete_documented_response(
+    clock, capsys, measurement_value, production_period
+):
     tap = tap_with_selection("products")
     products = tap.streams["products"]
     product = json.loads((Path(__file__).parent / "fixtures" / "product_full.json").read_text())
     for field in ("gross_weight", "nett_weight", "length", "width", "height"):
         product[field] = measurement_value
+    product["production_period"] = production_period
     with patch.object(products, "_access_token", return_value="synthetic-token"), patch(
         "requests.Session.send", side_effect=lambda request, **kwargs: http_response(
             request, [product],
@@ -698,3 +704,111 @@ def test_product_sync_retains_complete_documented_response(clock, capsys, measur
     schema = next(message["schema"] for message in messages if message["type"] == "SCHEMA")
     validate(record, schema)
     assert record == product
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        ("vendors", {"vendor_id": 9, "vendor": "Synthetic", "production_period": 0},
+         {"vendor_id": 9, "id": 9, "vendor": "Synthetic", "production_period": 0}),
+        ("stores", {"id": 9, "blocked_delivery": 0, "country": {"id": 1}},
+         {"id": 9, "blocked_delivery": 0, "country": {"id": 1}}),
+        ("warehouses", {"id": 9, "wms": 0, "check_rack": {"id": 1}},
+         {"id": 9, "wms": 0, "check_rack": {"id": 1}}),
+        ("qualities", {"id": 9, "sequence": 0, "item_number_generation_code": "Q"},
+         {"id": 9, "sequence": 0, "item_number_generation_code": "Q"}),
+        ("sales_orders",
+         {"id": 9, "status": 1, "currency": {"id": 1}, "amount_rcy": "0.00",
+          "last_update_timestamp": "2025-01-02T00:00:00Z"},
+         {"id": 9, "status": "1", "currency": {"id": 1}, "amount_rcy": "0.00",
+          "last_update_timestamp": "2025-01-02T00:00:00Z"}),
+        ("purchase_orders",
+         {"id": 9, "currency": {"id": 1}, "discount_rcy": "0.00",
+          "last_update_timestamp": "2025-01-02T00:00:00Z"},
+         {"id": 9, "currency": {"id": 1}, "discount_rcy": "0.00",
+          "last_update_timestamp": "2025-01-02T00:00:00Z"}),
+        ("puts",
+         {"id": 9, "on_hold": 0, "remarks": "Synthetic", "receipt_proposal": {"id": 1},
+          "last_update_timestamp": "2025-01-02T00:00:00Z"},
+         {"id": 9, "on_hold": 0, "remarks": "Synthetic", "receipt_proposal": {"id": 1},
+          "last_update_timestamp": "2025-01-02T00:00:00Z"}),
+    ],
+)
+def test_reference_and_legacy_headers_preserve_unused_fields(
+    clock, capsys, name, source, expected
+):
+    tap = tap_with_selection(name)
+    with patch.object(tap.streams[name], "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=lambda request, **kwargs: http_response(request, [source]),
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    record = next(message["record"] for message in messages if message["type"] == "RECORD")
+    schema = next(message["schema"] for message in messages if message["type"] == "SCHEMA")
+    validate(record, schema)
+    assert record == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "parent", "parent_key", "fields"),
+    [
+        ("sales_order_lines", "sales_orders", "sales_order_id",
+         {"delivery_block": {"id": 4}, "price_lcy": "0.00", "webshop_line_id": "ABC"}),
+        ("purchase_order_lines", "purchase_orders", "purchase_order_id",
+         {"materials_price": "0.00", "etd": "2025-01-02", "remarks": "Synthetic"}),
+        ("put_lines", "puts", "put_id",
+         {"order_type": "purchase_order", "sales_order_id": 7, "box": {"id": 4},
+          "backorder": 0, "quantity_scanned": "0.00"}),
+    ],
+)
+def test_legacy_child_lines_preserve_unused_fields(
+    clock, capsys, name, parent, parent_key, fields
+):
+    tap = tap_with_selection(name)
+    child = {"id": 9, **fields}
+
+    def send(request, **kwargs):
+        if urlparse(request.url).path.endswith("/lines"):
+            return http_response(request, [child])
+        return http_response(request, [{
+            "id": 3, "status": 1, "last_update_timestamp": "2025-01-02T00:00:00Z",
+        }])
+
+    with patch("tap_itsperfect.client.ItsPerfectStream._access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    record = next(message["record"] for message in messages if message["type"] == "RECORD")
+    schema = next(message["schema"] for message in messages if message["type"] == "SCHEMA")
+    validate(record, schema)
+    assert record == {**child, parent_key: 3}
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_quality_composition_emits_object_or_list_with_parent_context(clock, capsys, as_list):
+    tap = tap_with_selection("quality_compositions")
+    composition = {"id": 9, "active": 1, "sequence": 0}
+
+    def send(request, **kwargs):
+        if urlparse(request.url).path.endswith("/composition"):
+            return http_response(request, [composition] if as_list else composition)
+        return http_response(request, [{"id": 3}])
+
+    with patch("tap_itsperfect.client.ItsPerfectStream._access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    record = next(message["record"] for message in messages if message["type"] == "RECORD")
+    schema = next(message["schema"] for message in messages if message["type"] == "SCHEMA")
+    validate(record, schema)
+    assert record == {**composition, "quality_id": 3}
+
+
+@pytest.mark.parametrize("payload", [{"error": "Synthetic source error"}, ValueError("bad JSON")])
+def test_quality_composition_rejects_error_objects_and_malformed_json(payload):
+    with pytest.raises(FatalAPIError):
+        list(stream("quality_compositions").parse_response(Response(200, payload)))
+    with pytest.raises(FatalAPIError):
+        stream("quality_compositions").get_next_page_token(Response(200, payload), None)
