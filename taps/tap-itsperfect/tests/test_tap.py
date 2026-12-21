@@ -1,11 +1,14 @@
 # pyright: reportArgumentType=false
 
 import json
+from datetime import timedelta
+from urllib.parse import parse_qs, urlparse
 from urllib.parse import unquote
 from unittest.mock import Mock, patch
 from typing import cast
 
 import pytest
+import requests
 from hotglue_etl_exceptions import InvalidCredentialsError
 from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from jsonschema import validate
@@ -39,6 +42,19 @@ def stream(name="stocks") -> ItsPerfectStream:
     return cast(ItsPerfectStream, TapItsPerfect(config=config()).streams[name])
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    clock = {"now": 0.0, "sleeps": []}
+
+    def sleep(seconds):
+        clock["sleeps"].append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr("tap_itsperfect.client.time.monotonic", lambda: clock["now"])
+    monkeypatch.setattr("tap_itsperfect.client.time.sleep", sleep)
+    return clock
+
+
 def test_discovery_contains_derived_streams_and_safe_replication():
     tap = TapItsPerfect(config=config())
     assert set(tap.streams) == {
@@ -49,6 +65,7 @@ def test_discovery_contains_derived_streams_and_safe_replication():
         "vendors",
         "sales_orders",
         "sales_order_lines",
+        "sales_orders_with_lines",
         "purchase_orders",
         "purchase_order_lines",
         "puts",
@@ -56,6 +73,9 @@ def test_discovery_contains_derived_streams_and_safe_replication():
         "qualities",
         "quality_compositions",
     }
+    assert not tap.streams["sales_orders"].selected
+    assert not tap.streams["sales_order_lines"].selected
+    assert tap.streams["sales_orders_with_lines"].selected
     assert tap.alerting_level.name == "WARNING"
     assert {
         name: stream_instance.replication_key
@@ -65,6 +85,7 @@ def test_discovery_contains_derived_streams_and_safe_replication():
         "products": "last_update_timestamp",
         "stocks": "availability_timestamp",
         "sales_orders": "last_update_timestamp",
+        "sales_orders_with_lines": "last_update_timestamp",
         "purchase_orders": "last_update_timestamp",
         "puts": "last_update_timestamp",
     }
@@ -109,7 +130,7 @@ def test_authentication_rejects_malformed_success():
             stream()._authenticate()
 
 
-def test_resource_401_refreshes_once():
+def test_resource_401_refreshes_once(clock):
     client = stream()
     request = Mock(headers={"Authorization": "Bearer expired"})
     fresh_response = Response(200, [])
@@ -137,13 +158,13 @@ def test_response_status_handling_and_retry_after_bound():
     with pytest.raises(FatalAPIError, match="not found"):
         client.validate_response(Response(404, None))
     client.validate_response(Response(204, None))
-    stream("sales_order_lines").validate_response(Response(404, None))
+    stream("purchase_order_lines").validate_response(Response(404, None))
 
 
 def test_parse_response_handles_empty_and_malformed_responses():
     client = stream()
     assert list(client.parse_response(Response(204))) == []
-    assert list(stream("sales_order_lines").parse_response(Response(404))) == []
+    assert list(stream("purchase_order_lines").parse_response(Response(404))) == []
     with pytest.raises(FatalAPIError, match="not found"):
         list(client.parse_response(Response(404)))
     assert list(client.parse_response(Response(200, [{"id": 1}]))) == [{"id": 1}]
@@ -229,6 +250,7 @@ def test_pagination_rejects_missing_skipped_and_early_empty_pages():
         ("products", "last_update_timestamp"),
         ("stocks", "availability_timestamp"),
         ("sales_orders", "last_update_timestamp"),
+        ("sales_orders_with_lines", "last_update_timestamp"),
         ("purchase_orders", "last_update_timestamp"),
         ("puts", "last_update_timestamp"),
     ],
@@ -245,7 +267,10 @@ def test_incremental_params_resume_from_state_marker(name, replication_key):
     assert params == {
         "limit": 250,
         "page": 4,
-        **({"includes": "colors,barcodes"} if name == "products" else {}),
+        **{
+            "products": {"includes": "colors,barcodes"},
+            "sales_orders_with_lines": {"includes": "lines"},
+        }.get(name, {}),
         f"{replication_key}>": marker,
     }
     with patch.object(
@@ -263,11 +288,12 @@ def test_incremental_records_require_a_non_null_marker():
         "products": "last_update_timestamp",
         "stocks": "availability_timestamp",
         "sales_orders": "last_update_timestamp",
+        "sales_orders_with_lines": "last_update_timestamp",
         "purchase_orders": "last_update_timestamp",
         "puts": "last_update_timestamp",
     }.items():
         record = {"id": 1, replication_key: None}
-        if name == "sales_orders":
+        if name in {"sales_orders", "sales_orders_with_lines"}:
             record["status"] = 1
         with pytest.raises(FatalAPIError, match="omitted replication key"):
             stream(name).post_process(record)
@@ -292,13 +318,14 @@ def test_reference_status_codes_accept_live_integer_values():
     validate({"id": 1, "active": 1}, stream("qualities").schema)
 
 
-def test_sales_orders_keep_only_completed_and_cancelled_records():
-    orders = stream("sales_orders")
+@pytest.mark.parametrize("name", ["sales_orders", "sales_orders_with_lines"])
+def test_sales_orders_keep_only_completed_and_cancelled_records(name):
+    orders = stream(name)
     sent = orders.post_process(
-        {"id": 1, "status": "1", "last_update_timestamp": "2026-01-01"}
+        {"id": 1, "status": "1", "last_update_timestamp": "2026-01-01", "lines": []}
     )
     cancelled = orders.post_process(
-        {"id": 2, "status": 2, "last_update_timestamp": "2026-01-01"}
+        {"id": 2, "status": 2, "last_update_timestamp": "2026-01-01", "lines": []}
     )
     assert sent is not None
     assert cancelled is not None
@@ -307,48 +334,38 @@ def test_sales_orders_keep_only_completed_and_cancelled_records():
     assert orders.post_process({"id": 3, "status": "0"}) is None
 
 
-def test_child_identity_and_nested_schema_are_preserved():
-    lines = stream("sales_order_lines")
-    row = lines.post_process(
-        {"id": 9, "item": {"id": 8}, "quantity": None},
-        {"sales_order_id": 7},
-    )
-    assert row is not None
-    assert row["sales_order_id"] == 7
-    assert lines.primary_keys == ["sales_order_id", "id"]
-    assert lines.schema["properties"]["item"]["type"] == ["object", "null"]
-    assert lines.schema["properties"]["quantity"]["type"] == ["string", "null"]
-    with patch.object(lines, "_access_token", return_value="token"):
-        request = lines.prepare_request({"sales_order_id": 7}, None)
-    assert request.url is not None
-    assert request.url.startswith(
-        "https://example.itsperfect.it/api/v3/sales_orders/7/lines?"
-    )
-
-
-def test_sales_order_quantities_match_catalog_contracts():
-    sales_orders = stream("sales_orders")
-    parent_row = sales_orders.post_process(
-        {
-            "id": 3,
-            "status": 1,
-            "quantity": "5.00",
-            "last_update_timestamp": "2026-01-01",
-        }
-    )
-    assert parent_row == {
+def test_sales_orders_preserve_embedded_line_identity_and_quantities():
+    orders = stream("sales_orders_with_lines")
+    row = orders.post_process({
         "id": 3,
-        "status": "1",
-        "quantity": 5.0,
+        "status": 1,
+        "quantity": "5.00",
         "last_update_timestamp": "2026-01-01",
+        "lines": [{
+            "id": 9, "item": {"id": 8}, "color": {"id": 2}, "size": {"id": 4},
+            "barcode": "001234", "quantity": 3, "quantity_ordered": "3.00",
+            "price_rcy": "12.50",
+        }],
+    })
+    validate(row, orders.schema)
+    assert row["quantity"] == 5.0
+    assert row["lines"][0] == {
+        "id": 9, "item": {"id": 8}, "color": {"id": 2}, "size": {"id": 4},
+        "barcode": "001234", "quantity": 3, "quantity_ordered": "3.00",
+        "price_rcy": "12.50",
     }
 
-    sales_lines = stream("sales_order_lines")
-    row = sales_lines.post_process(
-        {"id": 5, "quantity": 3},
-        {"sales_order_id": 3},
-    )
-    assert row == {"id": 5, "quantity": "3", "sales_order_id": 3}
+
+@pytest.mark.parametrize("lines", [None, {}, "[]"])
+def test_sales_orders_reject_missing_or_malformed_embedded_lines(lines):
+    orders = stream("sales_orders_with_lines")
+    with pytest.raises(FatalAPIError, match="requested lines array"):
+        orders.post_process({
+            "id": 3, "status": 1, "last_update_timestamp": "2026-01-01",
+            "lines": lines,
+        })
+    with pytest.raises(FatalAPIError, match="requested lines array"):
+        orders.post_process({"id": 3, "status": 1, "last_update_timestamp": "2026-01-01"})
 
 
 def test_purchase_and_put_lines_preserve_live_etl_fields():
@@ -376,3 +393,226 @@ def test_purchase_and_put_lines_preserve_live_etl_fields():
     assert put_lines.schema["properties"]["quantity"] == {
         "type": ["number", "null"]
     }
+
+
+def http_response(request, payload, status=200, page=1, pages=1, headers=None):
+    response = requests.Response()
+    response.status_code = status
+    response.url = request.url
+    response.request = request
+    response.elapsed = timedelta(seconds=0.01)
+    response._content = json.dumps(payload).encode()
+    response.headers.update({
+        "Content-Type": "application/json",
+        "X-Pagination-Current-Page": str(page),
+        "X-Pagination-Page-Count": str(pages),
+        "X-Bucket-Size": "100",
+        "X-Remaining-Requests": "99",
+        **(headers or {}),
+    })
+    return response
+
+
+def test_bucket_capacity_is_shared_between_streams(clock):
+    tap = TapItsPerfect(config=config())
+    stocks, products = tap.streams["stocks"], tap.streams["products"]
+    stocks.validate_response(Response(headers={
+        "X-Bucket-Size": "3", "X-Remaining-Requests": "2",
+    }))
+    stocks._wait_for_request_slot()
+    products._wait_for_request_slot()
+    assert clock["sleeps"] == []
+    stocks._wait_for_request_slot()
+    assert clock["sleeps"] == [4.0]
+
+
+def test_bucket_marbles_partial_refill_and_capacity_bound(clock):
+    client = stream()
+    client.validate_response(Response(headers={
+        "X-Bucket-Size": "2", "X-Marbles-In-Bucket": "2",
+    }))
+    clock["now"] += 2
+    client._wait_for_request_slot()
+    assert clock["sleeps"] == [2.0]
+    clock["now"] += 40
+    client._wait_for_request_slot()
+    client._wait_for_request_slot()
+    client._wait_for_request_slot()
+    assert clock["sleeps"] == [2.0, 4.0]
+
+
+@pytest.mark.parametrize("headers", [
+    {},
+    {"X-Remaining-Requests": "invalid"},
+    {"X-Bucket-Size": "0", "X-Remaining-Requests": "10"},
+    {"X-Bucket-Size": "10", "X-Remaining-Requests": "-1"},
+])
+def test_unknown_budget_headers_use_conservative_pacing(clock, headers):
+    client = stream()
+    client.validate_response(Response(headers=headers))
+    client._wait_for_request_slot()
+    assert clock["sleeps"] == [4.0]
+
+
+def test_authentication_updates_the_shared_request_budget(clock):
+    client = stream()
+    with patch("tap_itsperfect.client.requests.post", return_value=Response(
+        payload={"token": "synthetic-token"},
+        headers={"X-Bucket-Size": "2", "X-Remaining-Requests": "1"},
+    )):
+        client._authenticate()
+    client._wait_for_request_slot()
+    assert clock["sleeps"] == []
+    client._wait_for_request_slot()
+    assert clock["sleeps"] == [4.0]
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_transient_responses_retry_the_same_sales_page(clock, monkeypatch, status):
+    client = stream("sales_orders_with_lines")
+    sent = []
+
+    def send(request, **kwargs):
+        sent.append(request)
+        if len(sent) == 1:
+            return http_response(request, [], status=status)
+        return http_response(request, [{"id": 1, "lines": []}])
+
+    monkeypatch.setattr("tap_itsperfect.client.random.uniform", lambda lower, upper: lower)
+    with patch.object(client, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ):
+        assert list(client.request_records(None)) == [{"id": 1, "lines": []}]
+    assert len(sent) == 2
+    assert sent[0].url == sent[1].url
+    assert parse_qs(urlparse(sent[0].url).query)["includes"] == ["lines"]
+    assert clock["sleeps"] == [4.0]
+
+
+def test_429_honors_retry_after_and_stops_after_five_attempts(clock, monkeypatch):
+    client = stream("sales_orders")
+    monkeypatch.setattr("tap_itsperfect.client.random.uniform", lambda lower, upper: lower)
+    sent_at = []
+
+    def send(request, **kwargs):
+        sent_at.append(clock["now"])
+        return http_response(request, [], status=429, headers={"Retry-After": "12"})
+
+    with patch.object(client, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ) as transport:
+        with pytest.raises(RetriableAPIError):
+            list(client.request_records(None))
+    assert transport.call_count == 5
+    intervals = [later - earlier for earlier, later in zip(sent_at, sent_at[1:])]
+    assert all(12 <= interval <= 120 for interval in intervals)
+    assert intervals[-1] > intervals[0]
+
+
+@pytest.mark.parametrize("status", [400, 403, 422])
+def test_permanent_resource_errors_are_not_retried(clock, status):
+    client = stream("sales_orders")
+    with patch.object(client, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send",
+        side_effect=lambda request, **kwargs: http_response(request, [], status=status),
+    ) as transport:
+        with pytest.raises(FatalAPIError):
+            list(client.request_records(None))
+    assert transport.call_count == 1
+
+
+def test_sales_sync_emits_nested_lines_paginates_and_resumes(clock, capsys):
+    tap = tap_with_selection("sales_orders_with_lines")
+    orders = tap.streams["sales_orders_with_lines"]
+    sent = []
+    pages = [
+        {"id": 1, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z",
+         "lines": [{"id": 9, "item": {"id": 8}, "quantity_ordered": "2",
+                    "price_rcy": "12.50"}]},
+        {"id": 2, "status": 2, "last_update_timestamp": "2026-01-02T00:00:00Z",
+         "lines": []},
+    ]
+
+    def send(request, **kwargs):
+        sent.append(request)
+        page = int(parse_qs(urlparse(request.url).query)["page"][0])
+        return http_response(request, [pages[page - 1]], page=page, pages=2)
+
+    with patch.object(orders, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    records = [message for message in messages if message["type"] == "RECORD"]
+    assert [(message["stream"], message["record"]["id"]) for message in records] == [
+        ("sales_orders_with_lines", 1), ("sales_orders_with_lines", 2),
+    ]
+    assert records[0]["record"]["lines"][0]["item"]["id"] == 8
+    assert records[0]["record"]["lines"][0]["quantity_ordered"] == "2"
+    assert records[1]["record"]["lines"] == []
+    assert len(sent) == 2
+    assert all(urlparse(request.url).path == "/api/v3/sales_orders" for request in sent)
+    assert all(parse_qs(urlparse(request.url).query)["includes"] == ["lines"] for request in sent)
+    bookmark = tap.state["bookmarks"]["sales_orders_with_lines"]["replication_key_value"]
+    assert bookmark == "2026-01-02T00:00:00Z"
+
+    resumed = TapItsPerfect(
+        config=config(), state=json.loads(json.dumps(tap.state)), catalog=tap.catalog_dict,
+    )
+    resumed_orders = resumed.streams["sales_orders_with_lines"]
+    with patch.object(resumed_orders, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=lambda request, **kwargs: http_response(request, []),
+    ) as transport:
+        resumed.sync_all()
+    params = parse_qs(urlparse(transport.call_args.args[0].url).query)
+    assert params["last_update_timestamp>"] == [bookmark]
+    assert resumed.state["bookmarks"]["sales_orders_with_lines"]["replication_key_value"] == bookmark
+
+
+def test_missing_embedded_lines_fail_without_advancing_state(clock):
+    tap = TapItsPerfect(config=config())
+    orders = tap.streams["sales_orders_with_lines"]
+    with patch.object(orders, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=lambda request, **kwargs: http_response(
+            request, [{"id": 1, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z"}],
+        ),
+    ):
+        with pytest.raises(FatalAPIError, match="requested lines array"):
+            orders.sync()
+    assert tap.state["bookmarks"]["sales_orders_with_lines"].get("replication_key_value") is None
+
+
+def tap_with_selection(*selected):
+    catalog = TapItsPerfect(config=config()).catalog_dict
+    for entry in catalog["streams"]:
+        root = next(item for item in entry["metadata"] if item["breadcrumb"] == [])
+        root["metadata"]["selected"] = entry["stream"] in selected
+    return TapItsPerfect(config=config(), catalog=catalog)
+
+
+def test_legacy_sales_lines_can_be_selected_without_the_embedded_stream(clock, capsys):
+    tap = tap_with_selection("sales_order_lines")
+    sent = []
+
+    def send(request, **kwargs):
+        sent.append(request)
+        if urlparse(request.url).path == "/api/v3/sales_orders":
+            assert "includes" not in parse_qs(urlparse(request.url).query)
+            return http_response(request, [{
+                "id": 3, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z",
+            }])
+        assert urlparse(request.url).path == "/api/v3/sales_orders/3/lines"
+        return http_response(request, [{"id": 9, "item": {"id": 8}, "quantity": 3}])
+
+    with patch("tap_itsperfect.client.ItsPerfectStream._access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=send,
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    records = [message for message in messages if message["type"] == "RECORD"]
+    assert [(message["stream"], message["record"]["sales_order_id"], message["record"]["id"])
+            for message in records] == [("sales_order_lines", 3, 9)]
+    assert records[0]["record"]["quantity"] == "3"
+    assert len(sent) == 2
+    assert tap.streams["sales_order_lines"].selected
+    assert not tap.streams["sales_orders_with_lines"].selected

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from hotglue_singer_sdk.exceptions import FatalAPIError
+
 from tap_itsperfect.client import ItsPerfectStream
 
 
@@ -141,6 +143,7 @@ class SalesOrdersStream(ItsPerfectStream):
     path = "/sales_orders"
     primary_keys: ClassVar[list[str]] = list(("id",))
     replication_key = "last_update_timestamp"
+    selected_by_default = False
     schema = object_schema(
         {
             "id": ID,
@@ -179,6 +182,7 @@ class SalesOrderLinesStream(ItsPerfectStream):
     path = "/sales_orders/{sales_order_id}/lines"
     parent_stream_type = SalesOrdersStream
     primary_keys: ClassVar[list[str]] = list(("sales_order_id", "id"))
+    selected_by_default = False
     schema = object_schema(
         {
             "sales_order_id": ID,
@@ -203,6 +207,45 @@ class SalesOrderLinesStream(ItsPerfectStream):
         row["sales_order_id"] = context["sales_order_id"]
         if row.get("quantity") is not None:
             row["quantity"] = str(row["quantity"])
+        return row
+
+
+class SalesOrdersWithLinesStream(SalesOrdersStream):
+    name = "sales_orders_with_lines"
+    selected_by_default = True
+    query_params: ClassVar[dict[str, Any]] = {"includes": "lines"}
+    schema = object_schema(
+        {
+            **SalesOrdersStream.schema["properties"],
+            "lines": {
+                "type": "array",
+                "items": object_schema(
+                    {
+                        **{
+                            field: definition
+                            for field, definition in SalesOrderLinesStream.schema["properties"].items()
+                            if field != "sales_order_id"
+                        },
+                        **{
+                            field: NULLABLE_DECIMAL
+                            for field in (
+                                "quantity", "quantity_ordered", "quantity_to_ship",
+                                "quantity_shipped", "quantity_returned", "price_rcy",
+                                "discount_percentage",
+                            )
+                        },
+                    },
+                    required=["id"],
+                ),
+            },
+        },
+        required=["id", "last_update_timestamp", "lines"],
+    )
+
+    def post_process(self, row: dict, context=None):
+        row = super().post_process(row, context)
+        if row is not None and not isinstance(row.get("lines"), list):
+            raise FatalAPIError("ItsPerfect sales_orders_with_lines omitted the requested lines array.")
         return row
 
 
