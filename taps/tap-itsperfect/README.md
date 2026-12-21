@@ -27,6 +27,8 @@ ItsPerfect documents page-number pagination through `X-Pagination-*` headers. Th
 
 The embedded sales, purchase and puts streams declare their full provider header fields explicitly: Singer selects top-level fields from schema properties even when `additionalProperties` is true. Nested line fields and nested reference details are preserved, including fields not consumed by the ETL.
 
+The `products` schema also declares every documented items response attribute, including the seven optional include arrays. Nested reference and include contents are preserved even when the ETL does not map them. Requests still use `includes=colors,barcodes`; declaring the other include arrays does not fetch them. Regenerate existing catalogs to select the expanded fields. A full synthetic product response is checked against the actual Singer `RECORD`, including all unused fields and nested values.
+
 All streams and authentication share one [leaky-bucket request budget](https://itsperfect.stoplight.io/docs/itsperfect/xxwvu1j3kqriq-rate-limits). The tap reads `X-Bucket-Size`, `X-Marbles-In-Bucket`, and `X-Remaining-Requests`, consumes available capacity without a fixed pause, and restores one request slot every four seconds. Missing or malformed budget headers fall back to one request every four seconds. A 429 empties the local budget before retrying.
 
 Incremental streams use inclusive resume filters, so boundary records may repeat rather than be missed. Bounded read-only API checks confirmed `last_update_timestamp` filtering for products, sales orders, purchase orders, and puts, plus `availability_timestamp` filtering for stocks. Purchase-order and receipt child lines are traversed for parents returned by their incremental parent stream.

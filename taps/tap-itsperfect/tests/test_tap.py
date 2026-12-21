@@ -1,6 +1,7 @@
 # pyright: reportArgumentType=false
 
 import json
+from pathlib import Path
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 from urllib.parse import unquote
@@ -677,3 +678,18 @@ def test_legacy_order_lines_can_be_selected_without_the_embedded_stream(
     assert len(sent) == 2
     assert tap.streams[name].selected
     assert not tap.streams[f"{parent_name}_with_lines"].selected
+
+
+def test_product_sync_retains_complete_documented_response(clock, capsys):
+    tap = tap_with_selection("products")
+    products = tap.streams["products"]
+    product = json.loads((Path(__file__).parent / "fixtures" / "product_full.json").read_text())
+    with patch.object(products, "_access_token", return_value="synthetic-token"), patch(
+        "requests.Session.send", side_effect=lambda request, **kwargs: http_response(
+            request, [product],
+        ),
+    ):
+        tap.sync_all()
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    record = next(message["record"] for message in messages if message["type"] == "RECORD")
+    assert record == product
