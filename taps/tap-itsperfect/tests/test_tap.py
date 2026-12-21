@@ -68,14 +68,22 @@ def test_discovery_contains_derived_streams_and_safe_replication():
         "sales_orders_with_lines",
         "purchase_orders",
         "purchase_order_lines",
+        "purchase_orders_with_lines",
         "puts",
         "put_lines",
+        "puts_with_lines",
         "qualities",
         "quality_compositions",
     }
     assert not tap.streams["sales_orders"].selected
     assert not tap.streams["sales_order_lines"].selected
     assert tap.streams["sales_orders_with_lines"].selected
+    assert not tap.streams["purchase_orders"].selected
+    assert not tap.streams["purchase_order_lines"].selected
+    assert tap.streams["purchase_orders_with_lines"].selected
+    assert tap.streams["puts"].selected
+    assert tap.streams["put_lines"].selected
+    assert not tap.streams["puts_with_lines"].selected
     assert tap.alerting_level.name == "WARNING"
     assert {
         name: stream_instance.replication_key
@@ -87,7 +95,9 @@ def test_discovery_contains_derived_streams_and_safe_replication():
         "sales_orders": "last_update_timestamp",
         "sales_orders_with_lines": "last_update_timestamp",
         "purchase_orders": "last_update_timestamp",
+        "purchase_orders_with_lines": "last_update_timestamp",
         "puts": "last_update_timestamp",
+        "puts_with_lines": "last_update_timestamp",
     }
 
 
@@ -252,7 +262,9 @@ def test_pagination_rejects_missing_skipped_and_early_empty_pages():
         ("sales_orders", "last_update_timestamp"),
         ("sales_orders_with_lines", "last_update_timestamp"),
         ("purchase_orders", "last_update_timestamp"),
+        ("purchase_orders_with_lines", "last_update_timestamp"),
         ("puts", "last_update_timestamp"),
+        ("puts_with_lines", "last_update_timestamp"),
     ],
 )
 def test_incremental_params_resume_from_state_marker(name, replication_key):
@@ -270,6 +282,8 @@ def test_incremental_params_resume_from_state_marker(name, replication_key):
         **{
             "products": {"includes": "colors,barcodes"},
             "sales_orders_with_lines": {"includes": "lines"},
+            "purchase_orders_with_lines": {"includes": "lines"},
+            "puts_with_lines": {"includes": "lines"},
         }.get(name, {}),
         f"{replication_key}>": marker,
     }
@@ -290,7 +304,9 @@ def test_incremental_records_require_a_non_null_marker():
         "sales_orders": "last_update_timestamp",
         "sales_orders_with_lines": "last_update_timestamp",
         "purchase_orders": "last_update_timestamp",
+        "purchase_orders_with_lines": "last_update_timestamp",
         "puts": "last_update_timestamp",
+        "puts_with_lines": "last_update_timestamp",
     }.items():
         record = {"id": 1, replication_key: None}
         if name in {"sales_orders", "sales_orders_with_lines"}:
@@ -334,8 +350,9 @@ def test_sales_orders_keep_only_completed_and_cancelled_records(name):
     assert orders.post_process({"id": 3, "status": "0"}) is None
 
 
-def test_sales_orders_preserve_embedded_line_identity_and_quantities():
-    orders = stream("sales_orders_with_lines")
+@pytest.mark.parametrize("name", ["sales_orders_with_lines", "purchase_orders_with_lines"])
+def test_orders_preserve_embedded_line_identity_and_quantities(name):
+    orders = stream(name)
     row = orders.post_process({
         "id": 3,
         "status": 1,
@@ -348,7 +365,8 @@ def test_sales_orders_preserve_embedded_line_identity_and_quantities():
         }],
     })
     validate(row, orders.schema)
-    assert row["quantity"] == 5.0
+    if name == "sales_orders_with_lines":
+        assert row["quantity"] == 5.0
     assert row["lines"][0] == {
         "id": 9, "item": {"id": 8}, "color": {"id": 2}, "size": {"id": 4},
         "barcode": "001234", "quantity": 3, "quantity_ordered": "3.00",
@@ -356,9 +374,10 @@ def test_sales_orders_preserve_embedded_line_identity_and_quantities():
     }
 
 
+@pytest.mark.parametrize("name", ["sales_orders_with_lines", "purchase_orders_with_lines", "puts_with_lines"])
 @pytest.mark.parametrize("lines", [None, {}, "[]"])
-def test_sales_orders_reject_missing_or_malformed_embedded_lines(lines):
-    orders = stream("sales_orders_with_lines")
+def test_orders_reject_missing_or_malformed_embedded_lines(name, lines):
+    orders = stream(name)
     with pytest.raises(FatalAPIError, match="requested lines array"):
         orders.post_process({
             "id": 3, "status": 1, "last_update_timestamp": "2026-01-01",
@@ -366,6 +385,27 @@ def test_sales_orders_reject_missing_or_malformed_embedded_lines(lines):
         })
     with pytest.raises(FatalAPIError, match="requested lines array"):
         orders.post_process({"id": 3, "status": 1, "last_update_timestamp": "2026-01-01"})
+
+
+@pytest.mark.parametrize("order_type", ["purchase_order", "sales_return_order", "transit_order"])
+def test_puts_preserve_embedded_source_references_and_string_quantities(order_type):
+    receipts = stream("puts_with_lines")
+    lines = [{
+        "id": 9, "order_id": "00042", "order_type": order_type,
+        "sales_order_id": "00017", "item": {"id": 8},
+        "color": {"id": 2}, "size": {"id": 4}, "barcode": "001234",
+        "quantity": "3.00", "quantity_scanned": 2,
+    }]
+    row = receipts.post_process({
+        "id": 3, "status": 2, "order_type": order_type, "quantity": "3.00",
+        "last_update_timestamp": "2026-01-01", "lines": lines,
+        "shipper_address": {"id": "", "name": "Synthetic warehouse"},
+    })
+    validate(row, receipts.schema)
+    assert row["quantity"] == 3.0
+    assert row["order_type"] == order_type
+    assert row["lines"] == lines
+    assert row["shipper_address"] == {"id": "", "name": "Synthetic warehouse"}
 
 
 def test_purchase_and_put_lines_preserve_live_etl_fields():
@@ -521,14 +561,19 @@ def test_permanent_resource_errors_are_not_retried(clock, status):
     assert transport.call_count == 1
 
 
-def test_sales_sync_emits_nested_lines_paginates_and_resumes(clock, capsys):
-    tap = tap_with_selection("sales_orders_with_lines")
-    orders = tap.streams["sales_orders_with_lines"]
+@pytest.mark.parametrize("name", ["sales_orders_with_lines", "purchase_orders_with_lines", "puts_with_lines"])
+def test_order_sync_emits_nested_lines_paginates_and_resumes(clock, capsys, name):
+    tap = tap_with_selection(name)
+    orders = tap.streams[name]
+    parent_name = name.removesuffix("_with_lines")
     sent = []
     pages = [
-        {"id": 1, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z",
+        {"id": 1, "status": 0 if parent_name == "purchase_orders" else 1,
+         "last_update_timestamp": "2026-01-01T00:00:00Z",
+         "remarks": "Synthetic note", "erp_user": {"id": 7, "name": "Synthetic user"},
+         "subsidiary": {"id": 4, "subsidiary": "Synthetic subsidiary"},
          "lines": [{"id": 9, "item": {"id": 8}, "quantity_ordered": "2",
-                    "price_rcy": "12.50"}]},
+                    "quantity": 2, "price_rcy": "12.50"}]},
         {"id": 2, "status": 2, "last_update_timestamp": "2026-01-02T00:00:00Z",
          "lines": []},
     ]
@@ -545,33 +590,38 @@ def test_sales_sync_emits_nested_lines_paginates_and_resumes(clock, capsys):
     messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     records = [message for message in messages if message["type"] == "RECORD"]
     assert [(message["stream"], message["record"]["id"]) for message in records] == [
-        ("sales_orders_with_lines", 1), ("sales_orders_with_lines", 2),
+        (name, 1), (name, 2),
     ]
+    for field in ("remarks", "erp_user", "subsidiary"):
+        assert records[0]["record"][field] == pages[0][field]
     assert records[0]["record"]["lines"][0]["item"]["id"] == 8
     assert records[0]["record"]["lines"][0]["quantity_ordered"] == "2"
+    assert records[0]["record"]["lines"][0]["quantity"] == 2
     assert records[1]["record"]["lines"] == []
     assert len(sent) == 2
-    assert all(urlparse(request.url).path == "/api/v3/sales_orders" for request in sent)
+    assert all(urlparse(request.url).path == f"/api/v3/{parent_name}" for request in sent)
     assert all(parse_qs(urlparse(request.url).query)["includes"] == ["lines"] for request in sent)
-    bookmark = tap.state["bookmarks"]["sales_orders_with_lines"]["replication_key_value"]
+    assert parse_qs(urlparse(sent[0].url).query)["last_update_timestamp>"] == [config()["start_date"]]
+    bookmark = tap.state["bookmarks"][name]["replication_key_value"]
     assert bookmark == "2026-01-02T00:00:00Z"
 
     resumed = TapItsPerfect(
         config=config(), state=json.loads(json.dumps(tap.state)), catalog=tap.catalog_dict,
     )
-    resumed_orders = resumed.streams["sales_orders_with_lines"]
+    resumed_orders = resumed.streams[name]
     with patch.object(resumed_orders, "_access_token", return_value="synthetic-token"), patch(
         "requests.Session.send", side_effect=lambda request, **kwargs: http_response(request, []),
     ) as transport:
         resumed.sync_all()
     params = parse_qs(urlparse(transport.call_args.args[0].url).query)
     assert params["last_update_timestamp>"] == [bookmark]
-    assert resumed.state["bookmarks"]["sales_orders_with_lines"]["replication_key_value"] == bookmark
+    assert resumed.state["bookmarks"][name]["replication_key_value"] == bookmark
 
 
-def test_missing_embedded_lines_fail_without_advancing_state(clock):
-    tap = TapItsPerfect(config=config())
-    orders = tap.streams["sales_orders_with_lines"]
+@pytest.mark.parametrize("name", ["sales_orders_with_lines", "purchase_orders_with_lines", "puts_with_lines"])
+def test_missing_embedded_lines_fail_without_advancing_state(clock, name):
+    tap = tap_with_selection(name)
+    orders = tap.streams[name]
     with patch.object(orders, "_access_token", return_value="synthetic-token"), patch(
         "requests.Session.send", side_effect=lambda request, **kwargs: http_response(
             request, [{"id": 1, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z"}],
@@ -579,7 +629,7 @@ def test_missing_embedded_lines_fail_without_advancing_state(clock):
     ):
         with pytest.raises(FatalAPIError, match="requested lines array"):
             orders.sync()
-    assert tap.state["bookmarks"]["sales_orders_with_lines"].get("replication_key_value") is None
+    assert tap.state["bookmarks"][name].get("replication_key_value") is None
 
 
 def tap_with_selection(*selected):
@@ -590,19 +640,30 @@ def tap_with_selection(*selected):
     return TapItsPerfect(config=config(), catalog=catalog)
 
 
-def test_legacy_sales_lines_can_be_selected_without_the_embedded_stream(clock, capsys):
-    tap = tap_with_selection("sales_order_lines")
+@pytest.mark.parametrize(
+    ("name", "parent_name", "parent_key"),
+    [
+        ("sales_order_lines", "sales_orders", "sales_order_id"),
+        ("purchase_order_lines", "purchase_orders", "purchase_order_id"),
+        ("put_lines", "puts", "put_id"),
+    ],
+)
+def test_legacy_order_lines_can_be_selected_without_the_embedded_stream(
+    clock, capsys, name, parent_name, parent_key,
+):
+    tap = tap_with_selection(name)
     sent = []
 
     def send(request, **kwargs):
         sent.append(request)
-        if urlparse(request.url).path == "/api/v3/sales_orders":
+        if urlparse(request.url).path == f"/api/v3/{parent_name}":
             assert "includes" not in parse_qs(urlparse(request.url).query)
             return http_response(request, [{
                 "id": 3, "status": 1, "last_update_timestamp": "2026-01-01T00:00:00Z",
             }])
-        assert urlparse(request.url).path == "/api/v3/sales_orders/3/lines"
-        return http_response(request, [{"id": 9, "item": {"id": 8}, "quantity": 3}])
+        assert urlparse(request.url).path == f"/api/v3/{parent_name}/3/lines"
+        quantity = 3 if parent_name == "sales_orders" else "3"
+        return http_response(request, [{"id": 9, "item": {"id": 8}, "quantity": quantity}])
 
     with patch("tap_itsperfect.client.ItsPerfectStream._access_token", return_value="synthetic-token"), patch(
         "requests.Session.send", side_effect=send,
@@ -610,9 +671,9 @@ def test_legacy_sales_lines_can_be_selected_without_the_embedded_stream(clock, c
         tap.sync_all()
     messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     records = [message for message in messages if message["type"] == "RECORD"]
-    assert [(message["stream"], message["record"]["sales_order_id"], message["record"]["id"])
-            for message in records] == [("sales_order_lines", 3, 9)]
-    assert records[0]["record"]["quantity"] == "3"
+    assert [(message["stream"], message["record"][parent_key], message["record"]["id"])
+            for message in records] == [(name, 3, 9)]
+    assert records[0]["record"]["quantity"] == (3.0 if parent_name == "puts" else "3")
     assert len(sent) == 2
-    assert tap.streams["sales_order_lines"].selected
-    assert not tap.streams["sales_orders_with_lines"].selected
+    assert tap.streams[name].selected
+    assert not tap.streams[f"{parent_name}_with_lines"].selected
