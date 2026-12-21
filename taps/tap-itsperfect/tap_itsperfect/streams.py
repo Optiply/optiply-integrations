@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from hotglue_singer_sdk.exceptions import FatalAPIError
+
 from tap_itsperfect.client import ItsPerfectStream
 
 
@@ -53,19 +55,78 @@ class ProductsStream(ItsPerfectStream):
             "type": NULLABLE_CODE,
             "item_number": NULLABLE_STRING,
             "item_name": NULLABLE_STRING,
-            "vendor": REFERENCE,
+            "posting_group": REFERENCE,
+            "vat_posting_group": REFERENCE,
+            "inventory_group": REFERENCE,
+            "cost_carrier": REFERENCE,
             "brand": REFERENCE,
+            "item_group": REFERENCE,
+            "sub_item_group": REFERENCE,
+            "vendor": REFERENCE,
+            "fit": REFERENCE,
+            "target_group": REFERENCE,
+            "designer": REFERENCE,
+            "model": REFERENCE,
+            "size_group": REFERENCE,
+            "size_range": REFERENCE,
+            "color_group": REFERENCE,
             "quality": REFERENCE,
-            "season": REFERENCE,
             "composition": {
                 "type": ["array", "string", "null"],
                 "items": {},
             },
+            "country_of_origin": REFERENCE,
+            "season": REFERENCE,
+            "delivery_block": REFERENCE,
+            "collection": REFERENCE,
+            "theme": REFERENCE,
+            "active_in_point_of_sale": NULLABLE_CODE,
+            "promotion_group": REFERENCE,
             "sales_price": NULLABLE_DECIMAL,
+            "sales_list_price": NULLABLE_DECIMAL,
+            "action_price": NULLABLE_DECIMAL,
+            "outlet_price": NULLABLE_DECIMAL,
+            "discount_percentage": NULLABLE_DECIMAL,
+            "exchange_rate_date": NULLABLE_STRING,
+            "cmt_price": NULLABLE_DECIMAL,
+            "cmt_price_currency": REFERENCE,
             "purchase_price": NULLABLE_DECIMAL,
+            "purchase_price_currency": REFERENCE,
+            "direct_costs_rcy": NULLABLE_DECIMAL,
+            "gross_weight": NULLABLE_NUMBER,
+            "nett_weight": NULLABLE_NUMBER,
+            "volumetric_weight": NULLABLE_STRING,
+            "length": NULLABLE_NUMBER,
+            "width": NULLABLE_NUMBER,
+            "height": NULLABLE_NUMBER,
+            "hanging": NULLABLE_CODE,
+            "tariff_number": NULLABLE_STRING,
+            "hts_number": NULLABLE_STRING,
+            "production_period": NULLABLE_STRING,
+            "vendor_item_number": NULLABLE_STRING,
+            "min_order_quantity_purchase": NULLABLE_DECIMAL,
+            "min_order_quantity_sales": NULLABLE_DECIMAL,
+            "return_percentage": NULLABLE_DECIMAL,
+            "washing_instruction": REFERENCE,
+            "washing_instructions": NULLABLE_STRING,
+            "washing_instructions_remarks": NULLABLE_STRING,
+            "video_platform": NULLABLE_STRING,
+            "video_platform_code": NULLABLE_STRING,
+            "latest_purchase_order_date": NULLABLE_STRING,
+            "block_items_for_purchase": NULLABLE_CODE,
+            "block_items_for_sales": NULLABLE_CODE,
+            "block_items_for_delivery": NULLABLE_CODE,
+            "block_items_for_returns": NULLABLE_CODE,
+            "block_items_for_exchange": NULLABLE_CODE,
+            "item_description": NULLABLE_STRING,
+            "last_update_timestamp": STRING,
             "colors": {"type": nullable("array"), "items": {"type": "object"}},
             "barcodes": {"type": nullable("array"), "items": {"type": "object"}},
-            "last_update_timestamp": STRING,
+            "unit_costs": {"type": nullable("array"), "items": {"type": "object"}},
+            "prices": {"type": nullable("array"), "items": {"type": "object"}},
+            "webshops": {"type": nullable("array"), "items": {"type": "object"}},
+            "pim": {"type": nullable("array"), "items": {"type": "object"}},
+            "store_views": {"type": nullable("array"), "items": {"type": "object"}},
         },
         required=["id", "last_update_timestamp"],
     )
@@ -141,6 +202,7 @@ class SalesOrdersStream(ItsPerfectStream):
     path = "/sales_orders"
     primary_keys: ClassVar[list[str]] = list(("id",))
     replication_key = "last_update_timestamp"
+    selected_by_default = False
     schema = object_schema(
         {
             "id": ID,
@@ -179,6 +241,7 @@ class SalesOrderLinesStream(ItsPerfectStream):
     path = "/sales_orders/{sales_order_id}/lines"
     parent_stream_type = SalesOrdersStream
     primary_keys: ClassVar[list[str]] = list(("sales_order_id", "id"))
+    selected_by_default = False
     schema = object_schema(
         {
             "sales_order_id": ID,
@@ -206,11 +269,83 @@ class SalesOrderLinesStream(ItsPerfectStream):
         return row
 
 
+class SalesOrdersWithLinesStream(SalesOrdersStream):
+    name = "sales_orders_with_lines"
+    selected_by_default = True
+    query_params: ClassVar[dict[str, Any]] = {"includes": "lines"}
+    schema = object_schema(
+        {
+            **SalesOrdersStream.schema["properties"],
+            **dict.fromkeys((
+                "agent", "agent_user_account", "api", "brand", "canceled_by",
+                "cash_register", "cash_register_opened", "contact_person", "country",
+                "currency", "customer_discount_group", "customer_relation", "delivery_address",
+                "delivery_condition", "dispatch_partner", "distributors_price_group", "erp_user",
+                "exchange_return_id", "invoice_address", "invoice_country", "invoice_to",
+                "local_currency", "marketplace", "marketplace_channel", "posting_group",
+                "price_group", "season", "statistics_group", "store_employee", "store_sales_order",
+                "subsidiary", "vat_posting_group", "webshop", "webshop_view", "workflow",
+            ), REFERENCE),
+            **dict.fromkeys((
+                "avoid_automatic_pick", "b2b_b2c_order", "confirmation", "consignment",
+                "crossdocking", "deadline_for_payment", "down_payment", "dropshipment",
+                "invoice_via_post", "invoicing", "option_order", "pick_up", "reverse_charges",
+                "webshop_connector_status",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "agent_commission", "amount_fcy", "amount_lcy", "amount_rcy", "direct_costs_rcy",
+                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
+                "exchange_rate", "giftcard_fcy", "giftcard_lcy", "giftcard_rcy",
+                "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
+                "postage_costs_vat_percentage", "reporting_exhange_rate",
+                "shipping_costs_fcy", "shipping_costs_lcy", "shipping_costs_rcy",
+                "shipping_costs_vat_percentage", "vat_amount_fcy", "vat_amount_lcy", "vat_amount_rcy",
+            ), NULLABLE_DECIMAL),
+            **dict.fromkeys((
+                "creation_date", "delivery_time", "expected_delivery_date", "internal_remarks",
+                "language", "marketplace_customer_number", "marketplace_order_id",
+                "marketplace_order_number", "option_order_until_date", "payment_terms",
+                "promised_delivery_date", "remarks", "webshop_ordernumber",
+                "webshop_connector_date", "webshop_connector_error_message", "webshop_connector_reference",
+            ), NULLABLE_STRING),
+            "lines": {
+                "type": "array",
+                "items": object_schema(
+                    {
+                        **{
+                            field: definition
+                            for field, definition in SalesOrderLinesStream.schema["properties"].items()
+                            if field != "sales_order_id"
+                        },
+                        **{
+                            field: NULLABLE_DECIMAL
+                            for field in (
+                                "quantity", "quantity_ordered", "quantity_to_ship",
+                                "quantity_shipped", "quantity_returned", "price_rcy",
+                                "discount_percentage",
+                            )
+                        },
+                    },
+                    required=["id"],
+                ),
+            },
+        },
+        required=["id", "last_update_timestamp", "lines"],
+    )
+
+    def post_process(self, row: dict, context=None):
+        row = super().post_process(row, context)
+        if row is not None and not isinstance(row.get("lines"), list):
+            raise FatalAPIError("ItsPerfect sales_orders_with_lines omitted the requested lines array.")
+        return row
+
+
 class PurchaseOrdersStream(ItsPerfectStream):
     name = "purchase_orders"
     path = "/purchase_orders"
     primary_keys: ClassVar[list[str]] = list(("id",))
     replication_key = "last_update_timestamp"
+    selected_by_default = False
     schema = object_schema(
         {
             "id": ID,
@@ -237,6 +372,7 @@ class PurchaseOrderLinesStream(ItsPerfectStream):
     path = "/purchase_orders/{purchase_order_id}/lines"
     parent_stream_type = PurchaseOrdersStream
     primary_keys: ClassVar[list[str]] = list(("purchase_order_id", "id"))
+    selected_by_default = False
     schema = object_schema(
         {
             "purchase_order_id": ID,
@@ -256,6 +392,70 @@ class PurchaseOrderLinesStream(ItsPerfectStream):
     def post_process(self, row: dict, context=None):
         assert context is not None
         row["purchase_order_id"] = context["purchase_order_id"]
+        return row
+
+
+class PurchaseOrdersWithLinesStream(PurchaseOrdersStream):
+    name = "purchase_orders_with_lines"
+    selected_by_default = True
+    query_params: ClassVar[dict[str, Any]] = {"includes": "lines"}
+    schema = object_schema(
+        {
+            **PurchaseOrdersStream.schema["properties"],
+            **dict.fromkeys((
+                "billing_address", "blanket_order_contract", "canceled_by", "currency", "customer",
+                "delivery_address", "delivery_condition", "erp_user", "local_currency", "logistic_vas",
+                "payment_method", "posting_group", "season", "statistics_group", "subsidiary",
+                "vat_posting_group",
+            ), REFERENCE),
+            **dict.fromkeys((
+                "additional_receipt", "blanket_order", "confirmed_by_vendor", "crossdocking",
+                "deadline_for_payment", "dispatch_method", "dropshipment", "reverse_charges",
+                "sent_to_vendor",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "amount_fcy", "amount_lcy", "amount_rcy", "charge_percentage",
+                "cost_charges_fcy", "cost_charges_lcy", "cost_charges_rcy",
+                "discount_fcy", "discount_lcy", "discount_percentage", "discount_rcy",
+                "exchange_rate", "postage_costs_fcy", "postage_costs_lcy", "postage_costs_rcy",
+                "quantity", "reporting_exhange_rate", "shipping_costs_fcy", "shipping_costs_lcy",
+                "shipping_costs_rcy", "vat_amount_rcy", "vat_value_fcy", "vat_value_lcy",
+            ), NULLABLE_DECIMAL),
+            **dict.fromkeys((
+                "confirmed_date", "confirmed_name", "container", "creation_date", "date_cancelled",
+                "date_ex_factory", "date_finish", "date_in_production", "dispatch_number",
+                "eta_revised", "etd", "etd_revised", "ex_factory_revised", "exchange_rate_date",
+                "finish_revised", "in_production_revised", "internal_remarks", "payment_terms",
+                "remarks", "shipping_name",
+            ), NULLABLE_STRING),
+            "lines": {
+                "type": "array",
+                "items": object_schema(
+                    {
+                        **{
+                            field: definition
+                            for field, definition in PurchaseOrderLinesStream.schema["properties"].items()
+                            if field != "purchase_order_id"
+                        },
+                        **{
+                            field: NULLABLE_DECIMAL
+                            for field in (
+                                "quantity", "quantity_ordered", "quantity_to_receive",
+                                "quantity_received", "price_rcy",
+                            )
+                        },
+                    },
+                    required=["id"],
+                ),
+            },
+        },
+        required=["id", "last_update_timestamp", "lines"],
+    )
+
+    def post_process(self, row: dict, context=None):
+        row = super().post_process(row, context)
+        if not isinstance(row.get("lines"), list):
+            raise FatalAPIError("ItsPerfect purchase_orders_with_lines omitted the requested lines array.")
         return row
 
 
@@ -313,6 +513,56 @@ class PutLinesStream(ItsPerfectStream):
         row["put_id"] = context["put_id"]
         if row.get("quantity") is not None:
             row["quantity"] = float(row["quantity"])
+        return row
+
+
+class PutsWithLinesStream(PutsStream):
+    name = "puts_with_lines"
+    selected_by_default = False
+    query_params: ClassVar[dict[str, Any]] = {"includes": "lines"}
+    schema = object_schema(
+        {
+            **PutsStream.schema["properties"],
+            **dict.fromkeys((
+                "country", "delivery_condition", "erp_user", "logistic_vas",
+                "receipt_proposal", "subsidiary",
+            ), REFERENCE),
+            "shipper_address": {"type": nullable("object"), "additionalProperties": True},
+            **dict.fromkeys((
+                "authorized", "box_management", "dropshipment",
+                "logistic_connector_status", "on_hold", "printed",
+            ), NULLABLE_CODE),
+            **dict.fromkeys((
+                "internal_remarks", "logistic_connector_reference", "logistic_connector_sync_date",
+                "receive_from", "remarks",
+            ), NULLABLE_STRING),
+            "lines": {
+                "type": "array",
+                "items": object_schema(
+                    {
+                        **{
+                            field: definition
+                            for field, definition in PutLinesStream.schema["properties"].items()
+                            if field != "put_id"
+                        },
+                        "order_id": NULLABLE_CODE,
+                        "order_type": NULLABLE_STRING,
+                        "sales_order_id": NULLABLE_CODE,
+                        "quantity": NULLABLE_DECIMAL,
+                        "quantity_received": NULLABLE_DECIMAL,
+                        "quantity_scanned": NULLABLE_DECIMAL,
+                    },
+                    required=["id"],
+                ),
+            },
+        },
+        required=["id", "last_update_timestamp", "lines"],
+    )
+
+    def post_process(self, row: dict, context=None):
+        row = super().post_process(row, context)
+        if not isinstance(row.get("lines"), list):
+            raise FatalAPIError("ItsPerfect puts_with_lines omitted the requested lines array.")
         return row
 
 

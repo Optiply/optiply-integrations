@@ -18,6 +18,14 @@ class ItsPerfectStream(RESTStream):
 
     records_jsonpath = "$[*]"
     query_params: ClassVar[dict[str, Any]] = dict()
+    selected_by_default: ClassVar[bool] = True
+
+    @property
+    def metadata(self):
+        metadata = super().metadata
+        if self._tap_input_catalog is None:
+            metadata.root.selected = self.selected_by_default
+        return metadata
 
     @property
     def url_base(self) -> str:
@@ -107,6 +115,7 @@ class ItsPerfectStream(RESTStream):
             headers={"Accept": "application/json"},
             timeout=self.timeout,
         )
+        self._update_request_budget(response)
 
         if response.status_code == 401:
             raise InvalidCredentialsError("ItsPerfect authentication failed (401).")
@@ -142,21 +151,8 @@ class ItsPerfectStream(RESTStream):
         return str(token)
 
     def validate_response(self, response: requests.Response) -> None:
-        if response.status_code == 200:
-            try:
-                remaining = int(
-                    response.headers.get("X-Remaining-Requests", "")
-                )
-            except (TypeError, ValueError):
-                remaining = 0
+        self._update_request_budget(response)
 
-            if remaining > 5:
-                setattr(
-                    self._tap,
-                    "_itsperfect_next_request_at",
-                    time.monotonic(),
-                )
-        
         if response.status_code == 401:
             raise InvalidCredentialsError("ItsPerfect request failed authentication (401).")
         if response.status_code == 403:
@@ -289,14 +285,37 @@ class ItsPerfectStream(RESTStream):
         except (TypeError, ValueError):
             return 250
 
+    def _update_request_budget(self, response: requests.Response) -> None:
+        try:
+            if "X-Remaining-Requests" in response.headers:
+                remaining = int(response.headers["X-Remaining-Requests"])
+                capacity = int(response.headers.get(
+                    "X-Bucket-Size",
+                    max(1, remaining, getattr(self._tap, "_itsperfect_bucket_size", 1)),
+                ))
+            else:
+                capacity = int(response.headers["X-Bucket-Size"])
+                remaining = capacity - int(response.headers["X-Marbles-In-Bucket"])
+            if capacity < 1 or remaining < 0:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            capacity, remaining = 1, 0
+        if response.status_code == 429:
+            remaining = 0
+        setattr(self._tap, "_itsperfect_bucket_size", capacity)
+        setattr(self._tap, "_itsperfect_remaining_requests", min(remaining, capacity))
+        setattr(self._tap, "_itsperfect_budget_updated_at", time.monotonic())
+
     def _wait_for_request_slot(self) -> None:
-        # All streams share the same ItsPerfect request budget.
-        next_request_at = getattr(self._tap, "_itsperfect_next_request_at", 0.0)
-        delay = next_request_at - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
-        setattr(
-            self._tap,
-            "_itsperfect_next_request_at",
-            time.monotonic() + 4.1,
-        )
+        # One shared bucket; ItsPerfect restores one request every four seconds.
+        now = time.monotonic()
+        capacity = getattr(self._tap, "_itsperfect_bucket_size", 1)
+        remaining = getattr(self._tap, "_itsperfect_remaining_requests", 1.0)
+        updated_at = getattr(self._tap, "_itsperfect_budget_updated_at", now)
+        available = min(capacity, remaining + max(0.0, now - updated_at) / 4.0)
+        if available < 1:
+            time.sleep((1 - available) * 4.0)
+            now = time.monotonic()
+            available = min(capacity, remaining + max(0.0, now - updated_at) / 4.0)
+        setattr(self._tap, "_itsperfect_remaining_requests", max(0.0, available - 1))
+        setattr(self._tap, "_itsperfect_budget_updated_at", now)
