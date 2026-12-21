@@ -680,10 +680,13 @@ def test_legacy_order_lines_can_be_selected_without_the_embedded_stream(
     assert not tap.streams[f"{parent_name}_with_lines"].selected
 
 
-def test_product_sync_retains_complete_documented_response(clock, capsys):
+@pytest.mark.parametrize("measurement_value", [0, 0.25, "0.00", "0.25", None])
+def test_product_sync_retains_complete_documented_response(clock, capsys, measurement_value):
     tap = tap_with_selection("products")
     products = tap.streams["products"]
     product = json.loads((Path(__file__).parent / "fixtures" / "product_full.json").read_text())
+    for field in ("gross_weight", "nett_weight", "length", "width", "height"):
+        product[field] = measurement_value
     with patch.object(products, "_access_token", return_value="synthetic-token"), patch(
         "requests.Session.send", side_effect=lambda request, **kwargs: http_response(
             request, [product],
@@ -692,4 +695,6 @@ def test_product_sync_retains_complete_documented_response(clock, capsys):
         tap.sync_all()
     messages = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     record = next(message["record"] for message in messages if message["type"] == "RECORD")
+    schema = next(message["schema"] for message in messages if message["type"] == "SCHEMA")
+    validate(record, schema)
     assert record == product
